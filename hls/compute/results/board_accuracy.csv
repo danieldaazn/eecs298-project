@@ -1,0 +1,10 @@
+# CIFAR-10 demo network (#5): accuracy measured ON THE KR260 over all 10,000 test images
+# (/api/status, 2026-11-28; 80,012/80,012 FPGA outputs bit-exact vs the CPU golden model).
+# b1 = stride-1 DSC block, b2 = stride-2 block. *_us = on-board block time, skipping on, from the
+# board-calibrated model: b1 = (sched*256 + 1672)/200 MHz + 18 us (fits dsc_bringup within 1.4 us);
+# b2 interpolated between measured dsc_bringup stride-2 points. fpga_blocks_speedup = dense/level.
+level,train_acc,board_acc,b1_sched,b2_sched,b1_us,b2_us,fpga_blocks_us,fpga_blocks_speedup
+0,0.7215,0.7215,256,256,354.0,108.3,462.4,1.00
+50,0.7026,0.7026,132,130,195.3,72.0,267.3,1.73
+75,0.6725,0.6725,85,80,135.2,67.6,202.8,2.28
+90,0.6298,0.6298,68,68,113.4,67.1,180.5,2.56

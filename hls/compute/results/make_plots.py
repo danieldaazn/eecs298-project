@@ -226,8 +226,47 @@ def fig_energy(rows):
     return path
 
 
+def fig_tradeoff(rows):
+    """Accuracy vs on-board speedup for the CIFAR-10 demo network (#5), one point per
+    pruning level. Accuracy: measured on the KR260 over the 10k test set. Speedup: the two
+    FPGA blocks' on-board time vs dense, from the board-calibrated latency model."""
+    path_csv = os.path.join(HERE, "board_accuracy.csv")
+    if not os.path.exists(path_csv):
+        return None
+    pts = []
+    with open(path_csv) as f:
+        for r in csv.DictReader(line for line in f if not line.startswith("#")):
+            if not r["board_acc"]:
+                continue
+            pts.append((int(r["level"]), float(r["fpga_blocks_speedup"]), 100.0 * float(r["board_acc"])))
+    pts.sort()
+    fig, ax = plt.subplots(figsize=(7.0, 4.4), dpi=200)
+    fig.patch.set_facecolor(SURFACE)
+    style(ax)
+    x = [p[1] for p in pts]; y = [p[2] for p in pts]
+    ax.plot(x, y, color="#2a78d6", linewidth=2, marker="o", markersize=9,
+            markeredgecolor=SURFACE, markeredgewidth=1.5, zorder=3)
+    for lv, sx, acc in pts:
+        name = "dense" if lv == 0 else f"{lv}% pruned"
+        ax.annotate(f"{name}\n{acc + 1e-6:.1f}%, {sx:.2f}×", (sx, acc), xytext=(10, 6),
+                    textcoords="offset points", fontsize=8.5, color=TEXT)
+    ax.set_xlim(0.8, max(x) + 0.55)
+    ax.set_ylim(min(y) - 3, max(y) + 3)
+    ax.set_xlabel("FPGA speedup vs. dense (both DSC blocks, on the KR260)", color=TEXT, fontsize=10)
+    ax.set_ylabel("CIFAR-10 test accuracy on the board (%)", color=TEXT, fontsize=10)
+    ax.set_title("Pruning trades a little accuracy for a lot of speed", color=TEXT, fontsize=11, loc="left")
+    fig.text(0.01, 0.005, "Accuracy: measured on the KR260 over all 10,000 test images (identical to training: "
+             "the hardware is bit-exact).\nSpeedup: on-board block time from the board-calibrated latency "
+             "model (co-sim + 18 µs/call; stride 2 interpolated from dsc_bringup).", fontsize=7, color=TEXT2)
+    fig.tight_layout(rect=(0, 0.07, 1, 1))
+    path = os.path.join(HERE, "fig_tradeoff.png")
+    fig.savefig(path, facecolor=SURFACE)
+    plt.close(fig)
+    return path
+
+
 if __name__ == "__main__":
     rows = load()
-    for p in (fig_speedup(rows), fig_efficiency(rows), fig_latency(rows), fig_energy(rows)):
+    for p in (fig_speedup(rows), fig_efficiency(rows), fig_latency(rows), fig_energy(rows), fig_tradeoff(rows)):
         if p:
             print("wrote", p)
