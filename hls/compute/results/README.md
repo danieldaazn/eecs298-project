@@ -225,3 +225,30 @@ user-space start/finish handshake).
   overhead on an even shorter call.
 - **Power:** board ~3.5 W idle and ~3.8 W while the demo classifies. A proper
   energy-per-inference measurement (#3, Kevin) replaces the Vivado estimate above.
+
+## Accuracy vs speedup on the board (CIFAR-10 demo, #5)
+
+Hank's demo network runs both of its depthwise-separable blocks on the FPGA. Its
+background evaluation classified all 10,000 CIFAR-10 test images **on the KR260** at
+every pruning level, checking each FPGA output against the CPU golden model: **80,012 /
+80,012 bit-exact** (`board_accuracy.csv`, `fig_tradeoff.png`).
+
+| PW blocks pruned | Accuracy on the board | Training | FPGA blocks (b1 + b2) | Speedup |
+|---|---|---|---|---|
+| 0% | 72.15% | 72.15% | 462 µs | 1.00× |
+| 50% | 70.26% | 70.26% | 267 µs | 1.73× |
+| 75% | 67.25% | 67.25% | 203 µs | 2.28× |
+| 90% | 62.98% | 62.98% | 181 µs | 2.56× |
+
+- **On-board accuracy equals training accuracy exactly at every level.** That's the
+  end-to-end consequence of a bit-exact datapath.
+- **The block times come from the board-calibrated latency model,** not a separate
+  benchmark run:
+  - stride 1 = co-sim model + 18 µs per call, which fits the measured `dsc_bringup`
+    points within 1.4 µs;
+  - stride 2 is interpolated between measured `dsc_bringup` points.
+  
+  The demo's `/api/bench` measures the same thing directly, plus energy. It's left for
+  Kevin to run on an otherwise idle board, so the power readings aren't polluted.
+- **The combined speedup is below the single-block 3.27×** because the stride-2 block is
+  line-buffer bound.
