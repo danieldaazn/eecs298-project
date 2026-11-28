@@ -105,8 +105,9 @@ only. Times on the board will add a few µs of start/finish handshake.
 | stride 2 (8×8 out), dense | 18,061 | 0.09 ms |
 | stride 2, 90% blocks pruned | 9,843 | 0.05 ms |
 
-At stride 1, a call costs about `sched_len × pixels` plus a fixed setup of roughly 830
-cycles (loading weights, building the skip schedule). Stride 2 is capped near 2× by the
+At stride 1, a call costs about `sched_len × pixels` **+ ~1.7k cycles** of fixed overhead
+(measured 1,672–1,677 at every sparsity level): about 1k for loading weights and building
+the skip schedule, the rest pipeline fill and drain. Use this for per-call overhead. Stride 2 is capped near 2× by the
 line buffer (see `results/README.md`).
 
 **Clock:** 200 MHz. The KR260 bitstream meets it with +0.677 ns slack (about 231 MHz
