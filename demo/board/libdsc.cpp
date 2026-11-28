@@ -63,6 +63,16 @@ double now_us() {
     return t.tv_sec * 1e6 + t.tv_nsec * 1e-3;
 }
 
+// `dsb sy`: orders the CPU's buffer writes before the START write as the PL sees them
+// (__sync_synchronize is only `dmb ish` on arm64), and ap_done before reading results.
+inline void io_barrier() {
+#if defined(__aarch64__)
+    __asm__ volatile("dsb sy" ::: "memory");
+#else
+    __sync_synchronize();
+#endif
+}
+
 uint32_t rd(uint32_t off) { return g_regs[off / 4]; }
 void wr(uint32_t off, uint32_t v) { g_regs[off / 4] = v; }
 
@@ -122,7 +132,7 @@ int hw_call(int slot, int stride, int skip_en, double *us, int *sched_len) {
     } else {
         wr(DSC_GIE, 0);
     }
-    __sync_synchronize();
+    io_barrier();
     const double t0 = now_us();
     wr(DSC_AP_CTRL, DSC_CTRL_START);
     if (g_irq) {
@@ -136,7 +146,7 @@ int hw_call(int slot, int stride, int skip_en, double *us, int *sched_len) {
             if (i > 50000000) return -4;
     }
     *us = now_us() - t0;
-    __sync_synchronize();
+    io_barrier();
     *sched_len = (int)rd(DSC_SCHED_LEN);
     return 0;
 }
@@ -241,9 +251,12 @@ int dsc_set_params(int slot, const int8_t *dw_wt, const int32_t *dw_b, const int
 }
 
 // One accelerator call: in_chw u8 [32][16][16] -> out_chw u8 [64][ho][ho].
-// *us = accelerator latency (start -> done), or the cycle model's in SIM mode.
+// *us      = accelerator latency (start -> done), or the cycle model's in SIM mode.
+// *call_us = the whole call as the application sees it: layout conversion, copying
+//            the input into and the output out of uncached DMA memory, plus *us.
+//            -1 in SIM mode (data movement isn't modelled).
 int dsc_run(int slot, const uint8_t *in_chw, int stride, int skip_en, uint8_t *out_chw, double *us,
-            int *sched_len) {
+            int *sched_len, double *call_us) {
     if (slot < 0 || slot >= NSLOT || !g_slot[slot].set) return -1;
     stride = stride == 2 ? 2 : 1;
     const int ho = out_dim(stride);
@@ -251,8 +264,10 @@ int dsc_run(int slot, const uint8_t *in_chw, int stride, int skip_en, uint8_t *o
         golden(g_slot[slot], in_chw, stride, out_chw);
         *sched_len = skip_en ? g_slot[slot].sched_len_skip : PW_C_OUT * PW_CBLKS;
         *us = model_us(stride, *sched_len);
+        *call_us = -1;
         return 0;
     }
+    const double t0 = now_us();
     static uint8_t hwc[IN_FRAME_BYTES], out[OUT_FRAME_BYTES_MAX];
     for (int c = 0; c < DW_C; c++)
         for (int p = 0; p < DW_H * DW_W; p++) hwc[p * DW_C + c] = in_chw[c * DW_H * DW_W + p];
@@ -263,6 +278,7 @@ int dsc_run(int slot, const uint8_t *in_chw, int stride, int skip_en, uint8_t *o
     from_dma(OFF_OUT, out, n);
     for (int p = 0; p < ho * ho; p++)
         for (int k = 0; k < PW_C_OUT; k++) out_chw[k * ho * ho + p] = out[p * PW_C_OUT + k];
+    *call_us = now_us() - t0;
     return 0;
 }
 

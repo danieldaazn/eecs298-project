@@ -49,7 +49,7 @@ lib.dsc_mode.restype = ctypes.c_char_p
 lib.dsc_set_irq.argtypes = [cint]
 lib.dsc_set_params.argtypes = [cint, I8, I32, I8, I32]
 lib.dsc_set_params.restype = cint
-lib.dsc_run.argtypes = [cint, U8, cint, cint, U8, ctypes.POINTER(dbl), ctypes.POINTER(cint)]
+lib.dsc_run.argtypes = [cint, U8, cint, cint, U8, ctypes.POINTER(dbl), ctypes.POINTER(cint), ctypes.POINTER(dbl)]
 lib.dsc_run.restype = cint
 lib.dsc_run_repeat.argtypes = [cint, cint, cint, cint, ctypes.POINTER(dbl), ctypes.POINTER(dbl)]
 lib.dsc_run_repeat.restype = cint
@@ -93,9 +93,13 @@ class Demo:
     def __init__(self, args):
         self.args = args
         self.fpga = lib.dsc_open(0)
-        if self.fpga < 0:
-            raise SystemExit(lib.dsc_mode().decode())
         self.mode = lib.dsc_mode().decode()
+        if self.fpga < 0:
+            # The accelerator is there but unusable (e.g. u-dma-buf not loaded). Don't
+            # exit: systemd would restart (and reload the PL) forever. libdsc stays in
+            # SIM mode after a failed open; say why on the page.
+            self.mode = f'SIM: FPGA present but unusable ({self.mode})'
+            self.fpga = 0
         with open(os.path.join(args.export, 'summary.json')) as f:
             summary = json.load(f)
         self.classes = summary['classes']
@@ -103,7 +107,16 @@ class Demo:
                        for i, lv in enumerate(summary['levels'])]
         t = np.load(os.path.join(args.export, 'test_images.npz'))
         self.x, self.y = np.ascontiguousarray(t['x']), t['y']
+        # Cached results are only valid for this model, this libdsc build and (on the FPGA)
+        # this bitstream.
         h = hashlib.sha1(json.dumps(summary, sort_keys=True).encode())
+        for f in (os.path.join(HERE, 'libdsc.so'), '/lib/firmware/xilinx/dsc_accel/dsc_accel.bit.bin'):
+            if self.fpga or f.endswith('.so'):
+                try:
+                    with open(f, 'rb') as fh:
+                        h.update(fh.read())
+                except OSError:
+                    pass
         self.key = f'{h.hexdigest()[:12]}-{"fpga" if self.fpga else "sim"}'
         self.cache_path = os.path.join(args.cache, f'dsc_demo_{self.key}.json')
         self.cache = self.load_cache()
@@ -111,8 +124,10 @@ class Demo:
         self.work = threading.Lock()        # one image / one benchmark at a time
         self.stats_lock = threading.Lock()
         self.bitexact = {'checked': 0, 'ok': 0}
-        self.eval_state = {'running': False, 'level': None, 'done': 0, 'total': 0}
+        self.eval_state = {'running': False, 'level': None, 'done': 0, 'total': 0, 'error': None}
         self.bench_running = False
+        self.bench_error = None
+        self.bench_start = threading.Lock()
         self.bench_stage = ''
         self.sensors = Sensors()
 
@@ -141,11 +156,11 @@ class Demo:
     def fpga_block(self, L, blk, a, stride, skip, check):
         ho = 16 // stride
         out = np.empty((C_OUT, ho, ho), np.uint8)
-        us, n = dbl(), cint()
-        rc = lib.dsc_run(L.slot[blk], a, stride, skip, out, ctypes.byref(us), ctypes.byref(n))
+        us, n, call = dbl(), cint(), dbl()
+        rc = lib.dsc_run(L.slot[blk], a, stride, skip, out, ctypes.byref(us), ctypes.byref(n), ctypes.byref(call))
         if rc:
             raise RuntimeError(f'dsc_run failed ({rc})')
-        r = {'us': us.value, 'sched_len': n.value}
+        r = {'us': us.value, 'sched_len': n.value, 'call_us': call.value if call.value >= 0 else None}
         if check:
             ref = np.empty_like(out)
             r['cpu_us'] = lib.dsc_cpu(L.slot[blk], a, stride, ref)
@@ -198,13 +213,21 @@ class Demo:
             have = self.cache['accuracy'].get(key)
             if have and have['n'] >= n:
                 continue
-            correct = 0
+            correct = errors = 0
             self.eval_state.update(running=True, level=L.level, done=0, total=n)
             for i in range(n):
                 while self.bench_running:
                     time.sleep(0.2)
-                with self.work:
-                    r = self.infer(L, i, skip=1, check=True)
+                try:
+                    with self.work:
+                        r = self.infer(L, i, skip=1, check=True)
+                except RuntimeError as e:
+                    errors += 1
+                    self.eval_state['error'] = f'{L.level}% image {i}: {e} ({errors} errors)'
+                    if errors >= 20:
+                        self.eval_state.update(running=False, level=None)
+                        return
+                    continue
                 correct += r['pred'] == int(self.y[i])
                 self.eval_state['done'] = i + 1
                 if (i + 1) % 500 == 0 or i + 1 == n:
@@ -255,17 +278,26 @@ class Demo:
                     for blk, (a, s) in inp.items():
                         for skip in (1, 0):
                             self.bench_stage = f'{L.level}% pruned: latency {blk}, skip {"on" if skip else "off"}'
-                            lat = []
+                            lat, calls = [], []
                             for _ in range(args.reps):
-                                us, n = dbl(), cint()
-                                lib.dsc_run(L.slot[blk], a, s, skip, outs[blk], ctypes.byref(us), ctypes.byref(n))
+                                us, n, call = dbl(), cint(), dbl()
+                                rc = lib.dsc_run(L.slot[blk], a, s, skip, outs[blk], ctypes.byref(us),
+                                                 ctypes.byref(n), ctypes.byref(call))
+                                if rc:
+                                    raise RuntimeError(f'dsc_run failed ({rc}) at {L.level}% {blk}')
                                 lat.append(us.value)
+                                calls.append(call.value)
                             lat.sort()
-                            row[f'{blk}_{"skip" if skip else "dense"}_us'] = lat[len(lat) // 2]
+                            calls.sort()
+                            tag = 'skip' if skip else 'dense'
+                            row[f'{blk}_{tag}_us'] = lat[len(lat) // 2]
+                            row[f'{blk}_{tag}_call_us'] = calls[len(calls) // 2] if calls[0] >= 0 else None
                         if self.fpga:
                             self.bench_stage = f'{L.level}% pruned: power {blk}'
-                            us, n = dbl(), cint()
-                            lib.dsc_run(L.slot[blk], a, s, 1, outs[blk], ctypes.byref(us), ctypes.byref(n))
+                            us, n, call = dbl(), cint(), dbl()
+                            if lib.dsc_run(L.slot[blk], a, s, 1, outs[blk], ctypes.byref(us), ctypes.byref(n),
+                                           ctypes.byref(call)):
+                                raise RuntimeError(f'dsc_run failed at {L.level}% {blk}')
                             t0, calls, busy = time.time(), 0, 0.0
                             while time.time() - t0 < window:
                                 tot, mn = dbl(), dbl()
@@ -279,6 +311,9 @@ class Demo:
                     res['levels'].append(row)
             self.cache['bench'] = res
             self.save_cache()
+            self.bench_error = None
+        except Exception as e:          # keep the last good result; show why this run failed
+            self.bench_error = f'{type(e).__name__}: {e}'
         finally:
             self.bench_running = False
             self.bench_stage = ''
@@ -291,7 +326,7 @@ class Demo:
                          block_sparsity=L.block_sparsity, board_acc=acc.get(str(L.level)))
                     for L in self.levels],
             eval=self.eval_state, bitexact=self.bitexact, bench=self.cache['bench'],
-            bench_running=self.bench_running, bench_stage=self.bench_stage,
+            bench_running=self.bench_running, bench_stage=self.bench_stage, bench_error=self.bench_error,
             test_images=len(self.y))
 
 
@@ -413,9 +448,10 @@ def make_handler(demo):
         def do_POST(self):
             if urlparse(self.path).path != '/api/bench':
                 return self.send(404, {'error': 'not found'})
-            if demo.bench_running:
-                return self.send(409, {'error': 'already running'})
-            demo.bench_running = True
+            with demo.bench_start:
+                if demo.bench_running:
+                    return self.send(409, {'error': 'already running'})
+                demo.bench_running = True
             threading.Thread(target=demo.bench, daemon=True).start()
             return self.send(202, {'started': True})
     return H

@@ -144,8 +144,8 @@ th { color: var(--text-secondary); font-weight: 500; }
     </section>
 
     <section class="card span-6">
-      <h2>Energy per inference</h2>
-      <div class="sub">Both FPGA blocks, skipping on: (board power while running − idle) × time per call (benchmark)</div>
+      <h2>Energy per inference, the two FPGA blocks</h2>
+      <div class="sub">Skipping on; (board power while running − idle) × time per call, input already in DMA memory. Excludes the ARM layers and the copies (benchmark)</div>
       <div class="chart" id="en-chart"></div>
     </section>
     <section class="card span-6">
@@ -289,12 +289,15 @@ async function refreshStatus() {
   $('sim-banner').style.display = s.fpga ? 'none' : 'block';
   $('mode-detail').textContent = s.mode;
   const bx = s.bitexact, allOk = bx.ok === bx.checked;
-  $('bx-icon').textContent = allOk ? '✓' : '✗';
-  $('bx-icon').className = allOk ? 'ok' : 'bad';
-  $('bx-text').textContent = `bit-exact vs CPU: ${bx.ok.toLocaleString()} / ${bx.checked.toLocaleString()} block outputs`;
+  $('bx-icon').textContent = bx.checked === 0 ? '…' : (allOk ? '✓' : '✗');
+  $('bx-icon').className = bx.checked === 0 ? 'muted' : (allOk ? 'ok' : 'bad');
+  $('bx-text').textContent = bx.checked === 0 ? 'bit-exact vs CPU: not checked yet'
+    : `bit-exact vs CPU: ${bx.ok.toLocaleString()} / ${bx.checked.toLocaleString()} block outputs`;
   $('bench-btn').disabled = s.bench_running;
   $('bench-stage').textContent = s.bench_running ? `benchmark: ${s.bench_stage}…` :
-    (s.eval.running ? `measuring accuracy at ${s.eval.level}% pruned: ${s.eval.done}/${s.eval.total}` : '');
+    s.bench_error ? `⚠ benchmark failed: ${s.bench_error}` :
+    (s.eval.running ? `measuring accuracy at ${s.eval.level}% pruned: ${s.eval.done}/${s.eval.total}` : '') +
+    (s.eval.error ? ` ⚠ ${s.eval.error}` : '');
   drawResults(s);
 }
 
@@ -305,7 +308,7 @@ async function classify() {
     if (!r.ok) return;
     const d = await r.json(), classes = state.status ? state.status.classes : [];
     const box = $('imgs'); box.replaceChildren();
-    let fpga = 0, cpu = 0, arm = 0, n = 0, b1 = 0, b2 = 0;
+    let fpga = 0, cpu = 0, arm = 0, n = 0, b1 = 0, b2 = 0, call = 0, haveCall = true;
     for (const it of d.results) {
       const c = el('canvas', {width: 32, height: 32}), ctx = c.getContext('2d'), img = ctx.createImageData(32, 32);
       const raw = atob(it.img);
@@ -317,17 +320,21 @@ async function classify() {
       card.append(el('div', {class: 'muted'}, `${Math.round(it.top3[0][1] * 100)}% confident`));
       box.append(card);
       b1 += it.b1.us; b2 += it.b2.us; fpga += it.b1.us + it.b2.us; cpu += it.b1.cpu_us + it.b2.cpu_us; arm += it.arm_us; n++;
+      if (it.b1.call_us == null || it.b2.call_us == null) haveCall = false; else call += it.b1.call_us + it.b2.call_us;
     }
     const L = state.status.levels.find(l => l.level === state.level);
     $('live-tiles').replaceChildren(
-      tile('FPGA block 1', `${fmt(b1 / n)} µs`, `stride 1 · ${state.skip ? L.sched_len.b1 : 256} cycles/pixel`),
-      tile('FPGA block 2', `${fmt(b2 / n)} µs`, `stride 2 · ${state.skip ? L.sched_len.b2 : 256} cycles/pixel`),
+      tile('FPGA block 1 (accelerator)', `${fmt(b1 / n)} µs`, `stride 1 · ${state.skip ? L.sched_len.b1 : 256} cycles/pixel`),
+      tile('FPGA block 2 (accelerator)', `${fmt(b2 / n)} µs`, `stride 2 · ${state.skip ? L.sched_len.b2 : 256} cycles/pixel`),
+      tile('Both blocks, whole call', haveCall ? `${fmt(call / n)} µs` : '–', haveCall ? 'incl. layout + copies to/from DMA memory' : 'not modelled in SIM'),
       tile('Same blocks on 1 ARM core', `${fmt(cpu / n / 1000, 2)} ms`, 'plain C, -O3'),
       tile('ARM layers (stem, 1×1, head)', `${fmt(arm / n / 1000, 2)} ms`, 'per image'));
-    $('hero').textContent = `${fmt(cpu / fpga, 1)}× faster`;
+    // Headline = whole call (what an application gets), not just start→done.
+    const fpgaT = haveCall ? call : fpga;
+    $('hero').textContent = `${fmt(cpu / fpgaT, 1)}× faster`;
     $('hero-sub').textContent = state.status.fpga ? 'Accelerator latency vs plain C on one Cortex-A53, current setting'
       : 'SIMULATED: accelerator latency from the cycle model, vs plain C on this CPU';
-    $('hero-note').textContent = `${fmt(fpga / n)} µs on the FPGA vs ${fmt(cpu / n)} µs on ${state.status.fpga ? 'one A53 core' : 'this CPU'}, ${state.level}% pruned, skipping ${state.skip ? 'on' : 'off'}`;
+    $('hero-note').textContent = `${fmt(fpgaT / n)} µs on the FPGA (${haveCall ? 'whole call incl. data movement; accelerator alone ' + fmt(fpga / n) + ' µs, ' + fmt(cpu / fpga, 1) + '×' : 'accelerator only, cycle model'}) vs ${fmt(cpu / n)} µs on ${state.status.fpga ? 'one A53 core' : 'this CPU'}, ${state.level}% pruned, skipping ${state.skip ? 'on' : 'off'}`;
     await refreshStatus();
   } finally { state.busy = false; }
 }
@@ -356,7 +363,7 @@ function drawResults(s) {
   const acc = s.levels.map(l => l.board_acc ? 100 * l.board_acc.correct / l.board_acc.n : null);
   const anyBoard = acc.some(v => v != null);
   $('acc-sub').textContent = anyBoard
-    ? `CIFAR-10 test images measured on the board through the full pipeline (${s.levels.map(l => l.board_acc ? l.board_acc.n : 0).join(' / ')} images)`
+    ? `CIFAR-10 test images through the full pipeline${s.fpga ? ', measured on the board' : ' (SIMULATED: FPGA blocks computed by the golden model)'} (${s.levels.map(l => l.board_acc ? l.board_acc.n : 0).join(' / ')} images)`
     : 'Not measured on the board yet; showing training-time accuracy (same arithmetic)';
   columnChart($('acc-chart'), {cats, values: anyBoard ? acc : s.levels.map(l => 100 * l.gpu_acc),
     fmtV: (v, d) => `${fmt(v, d ? 1 : 0)}%`, color: css('--series-1'), yMax: 100});
@@ -366,15 +373,18 @@ function drawResults(s) {
   const ideal = rows.map(r => 256 / r.sched_len.b1);
   const sp1 = rows.map(r => r.b1_dense_us / r.b1_skip_us), sp2 = rows.map(r => r.b2_dense_us / r.b2_skip_us);
   const ser = [
-    {name: 'block 1, stride 1 (measured)', short: 'stride 1', color: css('--series-1'), values: sp1},
-    {name: 'block 2, stride 2 (measured)', short: 'stride 2', color: css('--series-2'), values: sp2},
+    {name: `block 1, stride 1 (${b.fpga ? 'measured' : 'cycle model'})`, short: 'stride 1', color: css('--series-1'), values: sp1},
+    {name: `block 2, stride 2 (${b.fpga ? 'measured' : 'cycle model'})`, short: 'stride 2', color: css('--series-2'), values: sp2},
     {name: 'ideal for block 1 (256 ÷ cycles/pixel)', short: 'ideal', color: css('--series-3'), values: ideal, label: false}];
   legend($('sp-legend'), ser);
   lineChart($('sp-chart'), {xs: lv, xFmt: v => `${v}% pruned`, series: ser, yFmt: (v, d) => `${fmt(v, d ? 2 : 1)}×`});
 
   const idle = b.idle_w;
-  const e = rows.map(r => r.b1_power && idle != null ? ((r.b1_power.busy_w - idle) * r.b1_power.call_us + (r.b2_power.busy_w - idle) * r.b2_power.call_us) : null);
-  const ecpu = b.cpu.b1 && idle != null ? (b.cpu.b1.busy_w - idle) * b.cpu.b1.call_us + (b.cpu.b2.busy_w - idle) * b.cpu.b2.call_us : null;
+  const ok = (...v) => v.every(x => x != null && isFinite(x));
+  const e = rows.map(r => r.b1_power && r.b2_power && ok(idle, r.b1_power.busy_w, r.b2_power.busy_w)
+    ? (r.b1_power.busy_w - idle) * r.b1_power.call_us + (r.b2_power.busy_w - idle) * r.b2_power.call_us : null);
+  const ecpu = b.cpu.b1 && b.cpu.b2 && ok(idle, b.cpu.b1.busy_w, b.cpu.b2.busy_w)
+    ? (b.cpu.b1.busy_w - idle) * b.cpu.b1.call_us + (b.cpu.b2.busy_w - idle) * b.cpu.b2.call_us : null;
   if (e.some(v => v != null)) columnChart($('en-chart'), {cats, values: e, fmtV: v => `${fmt(v, 0)} µJ`,
     color: css('--series-1'), ref: ecpu != null ? {value: ecpu, label: `ARM core: ${fmt(ecpu, 0)} µJ`} : null});
   else $('en-chart').replaceChildren(el('div', {class: 'empty'}, b.fpga ? 'No power sensor readings.' : 'Needs the real FPGA (simulated run).'));
@@ -382,18 +392,19 @@ function drawResults(s) {
   // table
   const t = el('table'), hd = el('tr');
   for (const c of ['PW blocks pruned', 'cycles/pixel b1 / b2', 'block 1 skip on (µs)', 'block 1 off (µs)', 'block 2 on (µs)', 'block 2 off (µs)',
-                   'speedup b1 / b2', 'ideal b1', 'energy / inference (µJ)', 'accuracy (board)', 'accuracy (training)']) hd.append(el('th', {}, c));
+                   'speedup b1 / b2', 'ideal b1', 'both blocks, whole call, skip on (µs)', 'FPGA-block energy / inference (µJ)', 'accuracy (board)', 'accuracy (training)']) hd.append(el('th', {}, c));
   t.append(hd);
   rows.forEach((r, i) => {
     const L = s.levels.find(l => l.level === r.level), tr = el('tr');
     const cells = [`${r.level}%`, `${r.sched_len.b1} / ${r.sched_len.b2}`, fmt(r.b1_skip_us), fmt(r.b1_dense_us), fmt(r.b2_skip_us), fmt(r.b2_dense_us),
-      `${fmt(sp1[i], 2)}× / ${fmt(sp2[i], 2)}×`, `${fmt(ideal[i], 2)}×`, e[i] == null ? '–' : fmt(e[i], 0),
+      `${fmt(sp1[i], 2)}× / ${fmt(sp2[i], 2)}×`, `${fmt(ideal[i], 2)}×`,
+      r.b1_skip_call_us != null && r.b2_skip_call_us != null ? fmt(r.b1_skip_call_us + r.b2_skip_call_us) : '–', e[i] == null ? '–' : fmt(e[i], 0),
       L && L.board_acc ? `${fmt(100 * L.board_acc.correct / L.board_acc.n, 2)}% (n=${L.board_acc.n})` : '–', L ? `${fmt(100 * L.gpu_acc, 2)}%` : '–'];
     for (const c of cells) tr.append(el('td', {}, c));
     t.append(tr);
   });
   const tr = el('tr');
-  for (const c of ['ARM core (dense C)', '256 / 256', fmt(b.cpu.b1 ? b.cpu.b1.call_us : null), '', fmt(b.cpu.b2 ? b.cpu.b2.call_us : null), '', '', '', ecpu == null ? '–' : fmt(ecpu, 0), '', '']) tr.append(el('td', {}, c));
+  for (const c of ['ARM core (dense C)', '256 / 256', fmt(b.cpu.b1 ? b.cpu.b1.call_us : null), '', fmt(b.cpu.b2 ? b.cpu.b2.call_us : null), '', '', '', b.cpu.b1 && b.cpu.b2 ? fmt(b.cpu.b1.call_us + b.cpu.b2.call_us) : '–', ecpu == null ? '–' : fmt(ecpu, 0), '', '']) tr.append(el('td', {}, c));
   t.append(tr);
   $('tbl').replaceChildren(t);
   $('tbl-sub').textContent = `Benchmark ${b.time}${b.fpga ? '' : ' (SIMULATED: latencies from the cycle model)'} · idle board power ${fmt(idle, 2)} W · ${b.mode}`;

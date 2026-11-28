@@ -6,6 +6,9 @@
 Description=EECS298 depthwise-separable accelerator demo (http://<board>:8080/)
 After=network-online.target dfx-mgr.service
 Wants=network-online.target
+# Never loop forever reloading the PL: give up after 5 failed starts in 5 minutes.
+StartLimitIntervalSec=300
+StartLimitBurst=5
 
 [Service]
 Type=simple

@@ -83,12 +83,12 @@ def main():
             a1 = np.empty((32, 16, 16), np.uint8)
             server.lib.dsc_arm_stem(img, L.mean, L.std, L.w1, L.b1, L.w2, L.b2, a1)
             o1 = np.empty((64, 16, 16), np.uint8)
-            us, ln = ctypes.c_double(), ctypes.c_int()
-            server.lib.dsc_run(L.slot['b1'], a1, 1, 1, o1, ctypes.byref(us), ctypes.byref(ln))
+            us, ln, call = ctypes.c_double(), ctypes.c_int(), ctypes.c_double()
+            server.lib.dsc_run(L.slot['b1'], a1, 1, 1, o1, ctypes.byref(us), ctypes.byref(ln), ctypes.byref(call))
             a2 = np.empty((32, 16, 16), np.uint8)
             server.lib.dsc_arm_proj(o1, L.wp, L.bp, a2)
             o2 = np.empty((64, 8, 8), np.uint8)
-            server.lib.dsc_run(L.slot['b2'], a2, 2, 1, o2, ctypes.byref(us), ctypes.byref(ln))
+            server.lib.dsc_run(L.slot['b2'], a2, 2, 1, o2, ctypes.byref(us), ctypes.byref(ln), ctypes.byref(call))
             pred = int((L.fc_w @ (o2.reshape(64, -1).mean(axis=1) / 32.0) + L.fc_b).argmax())
             correct += pred == Y[k]
             if k < args.n_ref:
