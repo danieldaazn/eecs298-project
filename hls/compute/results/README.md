@@ -185,3 +185,43 @@ KR260 board preset):
   0x48). It matches `board/sw/dsc_regs.h`'s static_asserts.
 
 **Next is on-board measurement:** latency, FPS and energy with the INA260.
+
+## On the KR260: first light (2026-11-28)
+
+The bitstream (`board/firmware/out`, built from #2 `a50c1b2` + #4) was loaded with
+`install.sh` on the team's KR260, and `dsc_bringup --csv` ran on the real hardware. Raw
+output: `board_bringup.csv` (times are medians over repeated calls, in µs, including the
+user-space start/finish handshake).
+
+- **Correct on hardware:** Hank's demo (#5) checks every FPGA output against the CPU
+  golden model: **5,270 / 5,270 bit-exact.** On-board CIFAR-10 accuracy (dense) was
+  71.7% after 2,500 test images, vs 72.2% in training; the full run was still going.
+- **Clock confirmed:** each `sched_len` step costs 1.279 µs over 256 pixels, i.e.
+  **200.1 MHz** effective.
+- **Board time = co-sim model + a constant ~18 µs per call** (17.7–19.5 µs at every
+  sparsity level). The model is `(sched_len × 256 + 1,672) / 200 MHz`. The constant is
+  user-space start/poll plus DDR traffic, so the accelerator runs exactly as simulated.
+
+| Stride 1 (16×16) | Block sparsity | `sched_len` | Skip on | Skip off | **Speedup** |
+|---|---|---|---|---|---|
+| dense | 0% | 256 | 354.0 µs | 353.8 µs | 1.00× |
+| 30% | 36% | 166 | 238.8 µs | 354.0 µs | **1.48×** |
+| 50% | 57% | 116 | 174.6 µs | 355.1 µs | **2.03×** |
+| 70% | 65% | 104 | 160.7 µs | 354.1 µs | **2.20×** |
+| 90% | 90% | 65 | 111.1 µs | 353.9 µs | **3.19×** |
+| all zero | 100% | 64 | 108.4 µs | 354.0 µs | **3.27×** |
+
+| Stride 2 (8×8) | Block sparsity | `sched_len` | Skip on | Skip off | **Speedup** |
+|---|---|---|---|---|---|
+| dense | 0% | 256 | 108.3 µs | 107.8 µs | 1.00× |
+| 50% | 49% | 134 | 72.5 µs | 109.8 µs | 1.52× |
+| 90% | 88% | 69 | 67.2 µs | 108.0 µs | 1.61× |
+| all zero | 100% | 64 | 66.5 µs | 107.8 µs | 1.62× |
+
+- **On-board speedup is below co-sim's (3.27× vs 3.72× with all weights zero)** because
+  the fixed ~18 µs per call is a larger share of a short run. Batching calls or an
+  interrupt-driven driver would claw some of that back.
+- **Stride 2 tops out at ~1.6× on the board:** the line-buffer cap plus the same fixed
+  overhead on an even shorter call.
+- **Power:** board ~3.5 W idle and ~3.8 W while the demo classifies. A proper
+  energy-per-inference measurement (#3, Kevin) replaces the Vivado estimate above.
