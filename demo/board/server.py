@@ -43,9 +43,16 @@ I8 = P(np.int8, flags='C_CONTIGUOUS')
 I32 = P(np.int32, flags='C_CONTIGUOUS')
 F32 = P(np.float32, flags='C_CONTIGUOUS')
 dbl, cint = ctypes.c_double, ctypes.c_int
+GONE = ('our FPGA design is no longer loaded (another app was loaded with xmutil); '
+        'sudo systemctl restart dsc-demo reloads it')
+
+
+def run_error(rc, where=''):
+    return GONE if rc == -9 else f'dsc_run failed ({rc}){where}'
 lib.dsc_open.argtypes = [cint]
 lib.dsc_open.restype = cint
 lib.dsc_mode.restype = ctypes.c_char_p
+lib.dsc_present.restype = cint
 lib.dsc_set_irq.argtypes = [cint]
 lib.dsc_set_params.argtypes = [cint, I8, I32, I8, I32]
 lib.dsc_set_params.restype = cint
@@ -159,7 +166,7 @@ class Demo:
         us, n, call = dbl(), cint(), dbl()
         rc = lib.dsc_run(L.slot[blk], a, stride, skip, out, ctypes.byref(us), ctypes.byref(n), ctypes.byref(call))
         if rc:
-            raise RuntimeError(f'dsc_run failed ({rc})')
+            raise RuntimeError(run_error(rc))
         r = {'us': us.value, 'sched_len': n.value, 'call_us': call.value if call.value >= 0 else None}
         if check:
             ref = np.empty_like(out)
@@ -284,7 +291,7 @@ class Demo:
                                 rc = lib.dsc_run(L.slot[blk], a, s, skip, outs[blk], ctypes.byref(us),
                                                  ctypes.byref(n), ctypes.byref(call))
                                 if rc:
-                                    raise RuntimeError(f'dsc_run failed ({rc}) at {L.level}% {blk}')
+                                    raise RuntimeError(run_error(rc, f' at {L.level}% {blk}'))
                                 lat.append(us.value)
                                 calls.append(call.value)
                             lat.sort()
@@ -295,14 +302,16 @@ class Demo:
                         if self.fpga:
                             self.bench_stage = f'{L.level}% pruned: power {blk}'
                             us, n, call = dbl(), cint(), dbl()
-                            if lib.dsc_run(L.slot[blk], a, s, 1, outs[blk], ctypes.byref(us), ctypes.byref(n),
-                                           ctypes.byref(call)):
-                                raise RuntimeError(f'dsc_run failed at {L.level}% {blk}')
+                            rc = lib.dsc_run(L.slot[blk], a, s, 1, outs[blk], ctypes.byref(us), ctypes.byref(n),
+                                             ctypes.byref(call))
+                            if rc:
+                                raise RuntimeError(run_error(rc, f' at {L.level}% {blk}'))
                             t0, calls, busy = time.time(), 0, 0.0
                             while time.time() - t0 < window:
                                 tot, mn = dbl(), dbl()
-                                if lib.dsc_run_repeat(L.slot[blk], s, 1, 500, ctypes.byref(tot), ctypes.byref(mn)):
-                                    raise RuntimeError('dsc_run_repeat failed')
+                                rc = lib.dsc_run_repeat(L.slot[blk], s, 1, 500, ctypes.byref(tot), ctypes.byref(mn))
+                                if rc:
+                                    raise RuntimeError(run_error(rc, ' (repeat)'))
                                 calls += 500
                                 busy += tot.value
                             t1 = time.time()
@@ -320,8 +329,9 @@ class Demo:
 
     def status(self):
         acc = self.cache['accuracy']
+        loaded = bool(lib.dsc_present())
         return dict(
-            mode=self.mode, fpga=bool(self.fpga), classes=self.classes,
+            mode=self.mode if loaded else GONE, fpga=bool(self.fpga), fpga_loaded=loaded, classes=self.classes,
             levels=[dict(level=L.level, gpu_acc=L.gpu_acc, sched_len=L.sched_len,
                          block_sparsity=L.block_sparsity, board_acc=acc.get(str(L.level)))
                     for L in self.levels],

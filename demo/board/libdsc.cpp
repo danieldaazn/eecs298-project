@@ -48,6 +48,7 @@ volatile uint8_t *g_dma = nullptr;
 uint64_t g_phys = 0;
 bool g_fpga = false;
 std::string g_mode = "not opened";
+std::string g_uio_name;    // sysfs name file of the UIO node opened by dsc_open
 
 // Host copies of each slot's weights, for the CPU path and SIM mode.
 struct Slot {
@@ -111,6 +112,14 @@ double model_us(int stride, int n) {
     double cyc = (double)px * n + 1672;
     if (stride == 2 && cyc < 9801) cyc = 9801;
     return cyc / 200.0;
+}
+
+// Our overlay is still loaded. Another app loaded with xmutil removes it (and its UIO
+// node) under a running server; its design may decode the same addresses, so the
+// registers must not be touched then. Checked before every call, outside the timing.
+bool design_loaded() {
+    char name[64];
+    return read_line(g_uio_name, name, sizeof name) && strncmp(name, "dsc_top", 7) == 0;
 }
 
 // One hardware call on the slot's params and whatever input is in DMA memory.
@@ -180,8 +189,10 @@ int dsc_open(int use_irq) {
     for (int i = 0; i < 16 && uio.empty(); i++) {
         char name[64];
         const std::string base = "/sys/class/uio/uio" + std::to_string(i);
-        if (read_line(base + "/name", name, sizeof name) && strncmp(name, "dsc_top", 7) == 0)
+        if (read_line(base + "/name", name, sizeof name) && strncmp(name, "dsc_top", 7) == 0) {
             uio = "/dev/uio" + std::to_string(i);
+            g_uio_name = base + "/name";
+        }
     }
     if (uio.empty()) {
         g_mode = "SIM: no dsc_top UIO device (bitstream not loaded); FPGA results computed by the golden model";
@@ -216,6 +227,9 @@ int dsc_open(int use_irq) {
 }
 
 const char *dsc_mode() { return g_mode.c_str(); }
+
+// 1 if the FPGA path is usable right now (our overlay still loaded); always 1 in SIM.
+int dsc_present() { return !g_fpga || design_loaded(); }
 void dsc_set_irq(int on) { g_irq = on && g_fpga; }
 
 // Weight set for one block (PyTorch layouts, as in VECTORS.md). Returns the sched_len
@@ -267,6 +281,7 @@ int dsc_run(int slot, const uint8_t *in_chw, int stride, int skip_en, uint8_t *o
         *call_us = -1;
         return 0;
     }
+    if (!design_loaded()) return -9;
     const double t0 = now_us();
     static uint8_t hwc[IN_FRAME_BYTES], out[OUT_FRAME_BYTES_MAX];
     for (int c = 0; c < DW_C; c++)
@@ -286,6 +301,7 @@ int dsc_run(int slot, const uint8_t *in_chw, int stride, int skip_en, uint8_t *o
 // measurements). *total_us = wall time of the whole loop; *min_us = fastest call.
 int dsc_run_repeat(int slot, int stride, int skip_en, int n, double *total_us, double *min_us) {
     if (slot < 0 || slot >= NSLOT || !g_slot[slot].set || !g_fpga) return -1;
+    if (!design_loaded()) return -9;
     stride = stride == 2 ? 2 : 1;
     double best = 1e18;
     const double t0 = now_us();

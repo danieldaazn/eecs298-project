@@ -283,8 +283,9 @@ async function refreshStatus() {
       b.onclick = () => { state.level = lv; setSeg(seg, lv); classify(); }; seg.append(b); }
     setSeg(seg, state.level);
   }
-  $('mode-dot').style.background = s.fpga ? css('--good') : css('--critical');
-  $('mode-text').textContent = s.fpga ? 'Running on the FPGA' : 'SIMULATED (no bitstream)';
+  const gone = s.fpga && s.fpga_loaded === false;
+  $('mode-dot').style.background = s.fpga && !gone ? css('--good') : css('--critical');
+  $('mode-text').textContent = gone ? 'FPGA design not loaded: another app replaced it' : s.fpga ? 'Running on the FPGA' : 'SIMULATED (no bitstream)';
   $('mode-badge').title = s.mode;
   $('sim-banner').style.display = s.fpga ? 'none' : 'block';
   $('mode-detail').textContent = s.mode;
