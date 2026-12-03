@@ -1,0 +1,35 @@
+registers: /dev/uio4 (interrupt mode)
+buffers:   udmabuf0 @ phys 0x11e00000, 4194304 bytes
+register map: checked against xdsc_top_hw.h
+
+[PASS] random, 0% blocks pruned     s1  16384 outputs, 0 mismatches, sched_len 256/256
+[PASS] random, 30% blocks pruned    s1  16384 outputs, 0 mismatches, sched_len 166/256
+[PASS] random, 50% blocks pruned    s1  16384 outputs, 0 mismatches, sched_len 116/256
+[PASS] random, 70% blocks pruned    s1  16384 outputs, 0 mismatches, sched_len 104/256
+[PASS] random, 90% blocks pruned    s1  16384 outputs, 0 mismatches, sched_len  65/256
+[PASS] random, 100% blocks pruned   s1  16384 outputs, 0 mismatches, sched_len  64/256
+[PASS] random, 0% blocks pruned     s2   4096 outputs, 0 mismatches, sched_len 256/256
+[PASS] random, 30% blocks pruned    s2   4096 outputs, 0 mismatches, sched_len 192/256
+[PASS] random, 50% blocks pruned    s2   4096 outputs, 0 mismatches, sched_len 134/256
+[PASS] random, 70% blocks pruned    s2   4096 outputs, 0 mismatches, sched_len  96/256
+[PASS] random, 90% blocks pruned    s2   4096 outputs, 0 mismatches, sched_len  69/256
+[PASS] random, 100% blocks pruned   s2   4096 outputs, 0 mismatches, sched_len  64/256
+
+latency, median of 10 calls (us; cycles = us x 200 MHz)
+point                          s   sparse   len   skip_us  dense_us  skip_cyc model_cyc  speedup
+random, 0% blocks pruned       s1      0%   256     354.4     354.1     70875     67208    1.00x
+random, 30% blocks pruned      s1     36%   166     239.2     354.5     47832     44168    1.48x
+random, 50% blocks pruned      s1     57%   116     174.5     401.1     34906     31368    2.30x
+random, 70% blocks pruned      s1     65%   104     202.2     395.3     40446     28296    1.95x
+random, 90% blocks pruned      s1     90%    65     151.0     395.6     30198     18312    2.62x
+random, 100% blocks pruned     s1    100%    64     108.3     354.1     21654     18056    3.27x
+random, 0% blocks pruned       s2      0%   256     110.3     108.1     22058         -    0.98x
+random, 30% blocks pruned      s2     25%   192      87.7     108.0     17530         -    1.23x
+random, 50% blocks pruned      s2     49%   134      72.5     108.0     14502         -    1.49x
+random, 70% blocks pruned      s2     70%    96      68.4     108.0     13672         -    1.58x
+random, 90% blocks pruned      s2     88%    69      67.0     110.1     13406         -    1.64x
+random, 100% blocks pruned     s2    100%    64      69.1     110.3     13820         -    1.60x
+(latency includes the start/finish handshake from user space, a few us;
+ DRAM traffic is ~27 KB per call, ~9 us at one HP port's 3.2 GB/s.)
+
+BRING-UP PASSED: 0 failing point(s)
