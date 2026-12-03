@@ -10,7 +10,7 @@ whole K26 SOM (PS + PL + DDR) from the INA260; temperature is the AMS PL sensor.
 | `energy_report.py` | Lines the power log up with `dsc_bringup`'s 24 phases and computes energy per call |
 | `../../../demo/board/governor.py` | The power/temperature-cap governor (#3, option B) |
 | `results/run1/` | Raw energy run: `power.csv`, `marks.txt`, `energy_run.txt`, `cases.txt`, `energy.csv` |
-| `results/gov/` | Governor runs: calibration, governor on, governor off (CSV + logs) |
+| `results/gov/` | Governor runs: calibration (`cal_r0/r3.csv`), governor on, governor off (one row per 0.5 s control step) |
 
 ```sh
 sudo ./board/sw/energy/run_energy.sh 50000 results_energy/run1     # board, ~5 min
