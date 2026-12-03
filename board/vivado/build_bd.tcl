@@ -24,9 +24,14 @@
 # Reads and writes go to different HP ports so the two bursts never queue behind each
 # other in the same AFI FIFO.
 #
+# HP0/HP1 are not cache-coherent, so every buffer dsc_top reads or writes must be mapped
+# uncached on the CPU side: u-dma-buf opened with O_SYNC, as board/sw/dsc_bringup.cpp and
+# demo/board/libdsc.cpp do. Switching to cached buffers needs explicit cache sync around
+# every call, or a move to the coherent HPC ports. Don't change one without the other.
+#
 # !!! PS CONFIGURATION — FOR KEVIN'S REVIEW !!!
 # Kevin owns the Zynq PS configuration (CLAUDE.md, Week 9). This script applies the
-# KR260 board preset and then changes only the six settings in ps_overrides below.
+# KR260 board preset and then changes only the 10 settings in ps_overrides below.
 # Kria Ubuntu loads the PL at runtime and leaves the PS as booted, so for the
 # xmutil flow these settings document the design rather than configure the chip: the
 # clock rate and AFI widths are set by the device-tree overlay in board/firmware.
